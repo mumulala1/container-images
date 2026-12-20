@@ -45,13 +45,6 @@ Generic build runner for repositories that opt in with a `ci/plan.json`.
 | `TAG` | `build-<first 12 chars of SHA>` |
 | `GH_TOKEN` | `BUILD_TOKEN` (repo read + GHCR write) |
 
-## Weekly rebuild
-
-`rebuild.yml` runs every Monday 03:00 UTC (and on manual dispatch) and dispatches
-`build.yml` for every repository listed in `rebuild.json` at the current head of its
-default branch. Use it for images that bundle browser binaries or other dependencies
-that need to pick up upstream security updates even without a source change.
-
 ## Repository secrets
 
 | Secret | Purpose |

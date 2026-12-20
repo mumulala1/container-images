@@ -17,6 +17,7 @@ Generic build runner for repositories that opt in with a `ci/plan.json`.
 
 ```json
 {
+  "name": "My Project",
   "tasks": [
     { "id": "linux-amd64", "runner": "ubuntu-24.04", "script": "ci/build-linux.sh", "arch": "amd64" }
   ],
@@ -24,6 +25,8 @@ Generic build runner for repositories that opt in with a `ci/plan.json`.
 }
 ```
 
+- `name` (optional): display name used in the Telegram notification title; defaults to
+  the repository name.
 - `tasks` (required, non-empty array): one entry per runner job. `runner` and `script`
   are required; `id` is the display name. Every other key is passed to the script as
   JSON in `$TASK`.

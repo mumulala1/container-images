@@ -33,6 +33,8 @@ jobs:
     outputs:
       source: ${{ steps.read.outputs.source }}
       name: ${{ steps.read.outputs.name }}
+      display: ${{ steps.read.outputs.display }}
+      branch: ${{ steps.src.outputs.branch }}
       sha: ${{ steps.read.outputs.sha }}
       tag: ${{ steps.read.outputs.tag }}
       tasks: ${{ steps.read.outputs.tasks }}
@@ -45,6 +47,7 @@ jobs:
         env:
           EVENT_SOURCE: ${{ github.event.client_payload.source || inputs.source }}
           EVENT_SHA: ${{ github.event.client_payload.sha || inputs.sha }}
+          EVENT_REF: ${{ github.event.client_payload.ref || '' }}
         run: |
           set -euo pipefail
           if [[ "$EVENT_SOURCE" != */* ]]; then
@@ -53,6 +56,9 @@ jobs:
           fi
           echo "source=$EVENT_SOURCE" >> "$GITHUB_OUTPUT"
           echo "ref=${EVENT_SHA:-main}" >> "$GITHUB_OUTPUT"
+          # client_payload.ref 是 refs/heads/main 形式，去掉前缀；手动触发没有 ref，用当前分支兜底。
+          branch="${EVENT_REF#refs/heads/}"
+          echo "branch=${branch:-$GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout source
         uses: actions/checkout@v7
@@ -69,10 +75,7 @@ jobs:
           set -euo pipefail
           source="${{ steps.src.outputs.source }}"
           sha="$(git rev-parse HEAD)"
-          echo "source=$source" >> "$GITHUB_OUTPUT"
-          echo "name=${source##*/}" >> "$GITHUB_OUTPUT"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "tag=build-${sha:0:12}" >> "$GITHUB_OUTPUT"
+          display=""
           if [ -f ci/plan.json ]; then
             jq -e '.tasks | type == "array" and length > 0' ci/plan.json > /dev/null || {
               echo "::error::ci/plan.json 的 tasks 必须是非空数组"
@@ -80,10 +83,17 @@ jobs:
             }
             tasks="$(jq -c '.tasks' ci/plan.json)"
             finalize="$(jq -c '.finalize // empty' ci/plan.json)"
+            display="$(jq -r '.name // empty' ci/plan.json)"
           else
             tasks='[{"id":"build","runner":"ubuntu-latest","script":"ci/build.sh"}]'
             finalize=''
           fi
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+          echo "name=${source##*/}" >> "$GITHUB_OUTPUT"
+          # plan.json 的 name 是给通知用的项目名，没写就用仓库名。
+          echo "display=${display:-${source##*/}}" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=build-${sha:0:12}" >> "$GITHUB_OUTPUT"
           echo "tasks=$tasks" >> "$GITHUB_OUTPUT"
           if [ -n "$finalize" ]; then
             echo "has_finalize=true" >> "$GITHUB_OUTPUT"
@@ -176,6 +186,8 @@ jobs:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SOURCE: ${{ needs.plan.outputs.source || github.event.client_payload.source || inputs.source }}
+          DISPLAY: ${{ needs.plan.outputs.display || needs.plan.outputs.name }}
+          BRANCH: ${{ needs.plan.outputs.branch || github.ref_name }}
           SHA: ${{ needs.plan.outputs.sha || github.event.client_payload.sha || inputs.sha }}
           PLAN_RESULT: ${{ needs.plan.result }}
           BUILD_RESULT: ${{ needs.build.result }}
@@ -187,13 +199,13 @@ jobs:
             exit 0
           fi
           if [[ "$PLAN_RESULT" == success && "$BUILD_RESULT" == success && ( "$FINALIZE_RESULT" == success || "$FINALIZE_RESULT" == skipped ) ]]; then
-            title="✅ Build succeeded"
+            title="✅ ${DISPLAY} 私有镜像已发布，可手动部署"
           else
-            title="❌ Build failed"
+            title="❌ ${DISPLAY} 构建或发布失败，请查看日志"
           fi
           subject="${COMMIT_MESSAGE%%$'\n'*}"
           link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          message="$(printf '%s\n%s @ %s\n%s\n%s' "$title" "$SOURCE" "${SHA:0:9}" "${subject:0:160}" "$link")"
+          message="$(printf '%s\n分支：%s\n提交：%s %s\n%s' "$title" "$BRANCH" "${SHA:0:9}" "${subject:0:160}" "$link")"
           printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$BOT_TOKEN" |
             curl --config - --silent --show-error --fail --max-time 20 \
               --data-urlencode "chat_id=$CHAT_ID" --data-urlencode "text=$message" \

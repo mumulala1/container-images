@@ -1,0 +1,18 @@
+name: Bootstrap Ranxi mirror
+on: workflow_dispatch
+permissions: {}
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Mirror upstream history
+        env:
+          MIRROR_TOKEN: ${{ secrets.RANXI_BOOTSTRAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          git clone --mirror https://github.com/ranxi2001/sub2api.git upstream.git
+          cd upstream.git
+          git config credential.helper '!f() { echo username=x-access-token; echo "password=$MIRROR_TOKEN"; }; f'
+          git push --force https://github.com/Ssrroooo/sub2api-ranxi.git refs/heads/production:refs/heads/main refs/heads/production:refs/heads/dev
+          git push --force https://github.com/Ssrroooo/sub2api-ranxi.git --tags

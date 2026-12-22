@@ -1,0 +1,11 @@
+name: build-wrapper
+description: 以 node 动作运行任务脚本
+
+inputs:
+  script:
+    description: 脚本路径（相对工作区根目录）
+    required: true
+
+runs:
+  using: node24
+  main: index.js

@@ -6,6 +6,12 @@ inputs:
     description: 脚本路径（相对工作区根目录）
     required: true
 
+outputs:
+  release_status:
+    description: 发布结果（published、duplicate 或 stale）
+  release_tag:
+    description: 本次发布或已存在的发行标签
+
 runs:
   using: node24
   main: index.js

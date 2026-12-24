@@ -34,6 +34,7 @@ jobs:
       source: ${{ steps.read.outputs.source }}
       name: ${{ steps.read.outputs.name }}
       display: ${{ steps.read.outputs.display }}
+      notification: ${{ steps.read.outputs.notification }}
       branch: ${{ steps.src.outputs.branch }}
       sha: ${{ steps.read.outputs.sha }}
       tag: ${{ steps.read.outputs.tag }}
@@ -84,6 +85,7 @@ jobs:
             tasks="$(jq -c '.tasks' ci/plan.json)"
             finalize="$(jq -c '.finalize // empty' ci/plan.json)"
             display="$(jq -r '.name // empty' ci/plan.json)"
+            echo "notification=$(jq -c '.notification // {}' ci/plan.json)" >> "$GITHUB_OUTPUT"
           else
             tasks='[{"id":"build","runner":"ubuntu-latest","script":"ci/build.sh"}]'
             finalize=''
@@ -111,6 +113,9 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.tasks) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    outputs:
+      release_status: ${{ strategy.job-total == 1 && steps.task.outputs.release_status || '' }}
+      release_tag: ${{ strategy.job-total == 1 && steps.task.outputs.release_tag || '' }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v7
@@ -124,6 +129,7 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Run task
+        id: task
         uses: mumulala1/container-images/.github/actions/build-wrapper@main
         with:
           script: ${{ matrix.script }}
@@ -176,11 +182,15 @@ jobs:
     continue-on-error: true
     steps:
       - name: Notify Telegram
+        shell: python
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SOURCE: ${{ needs.plan.outputs.source || github.event.client_payload.source || inputs.source }}
           DISPLAY: ${{ needs.plan.outputs.display || needs.plan.outputs.name }}
+          NOTIFICATION: ${{ needs.plan.outputs.notification }}
+          RELEASE_STATUS: ${{ needs.build.outputs.release_status }}
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
           BRANCH: ${{ needs.plan.outputs.branch || github.ref_name }}
           SHA: ${{ needs.plan.outputs.sha || github.event.client_payload.sha || inputs.sha }}
           PLAN_RESULT: ${{ needs.plan.result }}
@@ -188,19 +198,54 @@ jobs:
           FINALIZE_RESULT: ${{ needs.finalize.result }}
           COMMIT_MESSAGE: ${{ github.event.client_payload.message || inputs.message || github.sha }}
         run: |
-          if [[ -z "$BOT_TOKEN" || -z "$CHAT_ID" ]]; then
-            echo "::warning::Telegram secrets are not configured, skipping notification"
-            exit 0
-          fi
-          if [[ "$PLAN_RESULT" == success && "$BUILD_RESULT" == success && ( "$FINALIZE_RESULT" == success || "$FINALIZE_RESULT" == skipped ) ]]; then
-            title="✅ ${DISPLAY} 私有镜像已发布，可手动部署"
-          else
-            title="❌ ${DISPLAY} 构建或发布失败，请查看日志"
-          fi
-          subject="${COMMIT_MESSAGE%%$'\n'*}"
-          link="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          message="$(printf '%s\n分支：%s\n提交：%s %s\n%s' "$title" "$BRANCH" "${SHA:0:9}" "${subject:0:160}" "$link")"
-          printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$BOT_TOKEN" |
-            curl --config - --silent --show-error --fail --max-time 20 \
-              --data-urlencode "chat_id=$CHAT_ID" --data-urlencode "text=$message" \
-              --data 'disable_web_page_preview=true' | jq -e '.ok == true' >/dev/null
+          import json
+          from os import environ as env
+          from urllib.parse import quote
+          from urllib.request import Request, urlopen
+
+          if not env["BOT_TOKEN"] or not env["CHAT_ID"]:
+              print("::warning::Telegram secrets are not configured, skipping notification")
+              raise SystemExit(0)
+
+          config = json.loads(env["NOTIFICATION"] or "{}")
+          display = env["DISPLAY"] or env["SOURCE"].split("/")[-1]
+          status = env["RELEASE_STATUS"]
+          success = (env["PLAN_RESULT"] == "success" and env["BUILD_RESULT"] == "success"
+                     and env["FINALIZE_RESULT"] in ("success", "skipped"))
+          if not success:
+              title = f"❌ {display} " + config.get("failure", "构建或发布失败，请查看日志")
+          elif status == "duplicate":
+              title = f"ℹ️ {display} 当前版本已发布，跳过重复发布"
+          elif status == "stale":
+              title = f"ℹ️ {display} 主分支已有新提交，跳过本次发布"
+          elif config.get("release_link") and status != "published":
+              title = f"⚠️ {display} 构建完成，未收到发布结果"
+          else:
+              title = f"✅ {display} " + config.get("success", "私有镜像已发布，可手动部署")
+
+          lines = [title]
+          if config.get("architecture"):
+              lines.append(f"架构：{config['architecture']}")
+          lines.append(f"分支：{env['BRANCH']}")
+          subject = env["COMMIT_MESSAGE"].partition("\n")[0][:160]
+          lines.append(f"提交：{env['SHA'][:9]} {subject}")
+          server = env["GITHUB_SERVER_URL"]
+          log_url = f"{server}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
+          payload = {"chat_id": env["CHAT_ID"], "link_preview_options": {"is_disabled": True}}
+          if config:
+              buttons = []
+              if success and status in ("published", "duplicate") and config.get("release_link") and env["RELEASE_TAG"]:
+                  tag = quote(env["RELEASE_TAG"], safe="")
+                  buttons.append({"text": "📦 查看发行版", "url": f"{server}/{env['SOURCE']}/releases/tag/{tag}"})
+              buttons.append({"text": "📋 查看构建日志", "url": log_url})
+              payload["reply_markup"] = {"inline_keyboard": [buttons]}
+          else:
+              lines.append(log_url)
+          payload["text"] = "\n".join(lines)
+          request = Request(f"https://api.telegram.org/bot{env['BOT_TOKEN']}/sendMessage",
+                            data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})
+          with urlopen(request, timeout=20) as response:
+              result = json.load(response)
+          if not result["ok"] or result["result"]["text"].splitlines()[0] != title:
+              raise SystemExit("Telegram 未确认通知标题")
+          print("Telegram 已确认发送，标题匹配")
